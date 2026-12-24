@@ -17,7 +17,7 @@ Claude Code פועל כ-agent עם גישה לקבצים, טרמינל, ואינ
 ```bash
 echo "=== בדיקת אבטחת Claude Code ===" && \
 grep -q '"deny"' ~/.claude/settings.json 2>/dev/null && echo "✅ deny rules" || echo "❌ deny rules חסרות" && \
-jq -e '.hooks.PreToolUse[] | select(.hooks[]?.command | contains(".env"))' ~/.claude/settings.json >/dev/null 2>&1 && echo "✅ security hook" || echo "❌ security hook חסר" && \
+jq -e '.hooks.PreToolUse[] | select(any(.hooks[]?; (.command // "") | contains("grep|egrep")))' ~/.claude/settings.json >/dev/null 2>&1 && echo "✅ security hook" || echo "❌ security hook חסר או בגרסה ישנה" && \
 grep -q "כללי אבטחת מידע" ~/.claude/CLAUDE.md 2>/dev/null && echo "✅ כללי CLAUDE.md" || echo "❌ כללי CLAUDE.md חסרים" && \
 jq --version >/dev/null 2>&1 && echo "✅ jq מותקן" || echo "❌ jq חסר — הרץ: brew install jq"
 ```
@@ -46,9 +46,9 @@ jq --version >/dev/null 2>&1 && echo "✅ jq מותקן" || echo "❌ jq חסר 
 
 ---
 
-## שכבה 2 — PreToolUse Hook (חוסם cat .env)
+## שכבה 2 — PreToolUse Hook (חוסם קריאת .env מהטרמינל)
 
-**מה:** Claude יוסיף ל-`hooks.PreToolUse` ב-settings.json:
+**מה:** Claude יוסיף ל-`hooks.PreToolUse` ב-settings.json. להעתיק תו בתו, בלי לשנות כלום:
 
 ```json
 {
@@ -56,13 +56,21 @@ jq --version >/dev/null 2>&1 && echo "✅ jq מותקן" || echo "❌ jq חסר 
   "hooks": [
     {
       "type": "command",
-      "command": "cmd=$(jq -r '.tool_input.command // empty'); if echo \"$cmd\" | grep -qiE '(cat|less|more|head|tail)[[:space:]].*\\.env'; then echo '🛡️ BLOCKED: קריאת קובץ .env חסומה מטעמי אבטחה' >&2; exit 2; fi"
+      "command": "cmd=$(jq -r '.tool_input.command // empty'); rest=$(printf '%s\\n' \"$cmd\" | sed -E 's/([[:alnum:]_])\\\\\\.env/\\1.env/g; s/grep +-[abdg-zA-Z]*[cq][abcdg-zA-Z]* [^;&|$`]*//g; s/((grep|rg)( +-[inxvwrEFo]+)*) +['\\''\"]?\\^?\\\\?\\.env[^[:space:];&|)]*/\\1 X/g'); if printf '%s\\n' \"$cmd\" | grep -qiE '(cat|less|more|head|tail)[[:space:]].*\\.env' || printf '%s\\n' \"$rest\" | grep -qiE '(^|[^[:alnum:]_.-])(grep|egrep|fgrep|rg|awk|sed|source|strings|nl|tac|bat|cut|sort|base64|xxd|od)[[:space:]](([^;&'\\''\"]|'\\''[^'\\'']*'\\''|\"[^\"]*\")*(['\\''\"][^'\\''\"]*)?[^[:alnum:]_;&])?\\.env([^[:alnum:]_]|$)|(^|[;&|(])[[:space:]]*\\.[[:space:]]+([^;&|[:space:]]*[^[:alnum:]_;&|[:space:]])?\\.env'; then echo '🛡️ BLOCKED: קריאת קובץ .env חסומה מטעמי אבטחה. לבדיקה אם מפתח קיים בלי להציג אותו: grep -c' >&2; exit 2; fi"
     }
   ]
 }
 ```
 
 **למה:** אם Claude מנסה להריץ `cat .env` — הפקודה נחסמת לפני שמגיעה למעטפת (`exit 2` = חסימה מוחלטת).
+
+**מה נחסם:** `cat`, `less`, `more`, `head`, `tail`, `grep`, `rg`, `awk`, `sed`, `source` ופקודות דומות שקוראות קובץ `.env`.
+
+**מה נשאר מותר:** לבדוק אם מפתח קיים בלי להציג אותו, עם `grep -c` או `grep -q`.
+
+**מה זה לא חוסם:** סקריפט שקורא את הקובץ בעצמו (למשל ב-Python או ב-Node). לכן צריך גם את שאר השכבות.
+
+**כבר מותקן אצלך hook ישן?** אם ב-`PreToolUse` יש hook עם `BLOCKED` שאין בו `grep|egrep`, להחליף רק את ה-`command` שלו בגרסה שלמעלה. לא להוסיף עותק שני, ולא לגעת ב-hooks אחרים.
 
 **דרישה:** `jq` חייב להיות מותקן:
 
@@ -113,7 +121,7 @@ jq --version || brew install jq
 1. בדוק אם `jq` מותקן — אם לא, הנחה להתקין
 2. קרא את `~/.claude/settings.json`
 3. הוסף `deny` rules אם חסרות
-4. הוסף security hook ל-`PreToolUse` אם חסר
+4. הוסף security hook ל-`PreToolUse` אם חסר, או החלף את הגרסה הישנה אם היא מותקנת
 5. פתח `~/.claude/CLAUDE.md` והוסף קטע אבטחה (שכבה 3) אם חסר
 6. הוסף את כלל הסוכן מחובר-הכלים (שכבה 4) אם חסר
 7. הרץ את בדיקת התקינות ואשר שהכול ירוק
@@ -149,7 +157,7 @@ jq --version || brew install jq
 ```bash
 echo "=== תוצאה סופית ===" && \
 grep -q '"deny"' ~/.claude/settings.json && echo "✅ deny rules פעילות" || echo "❌ deny rules חסרות" && \
-jq -e '.hooks.PreToolUse[] | select(.hooks[]?.command | contains(".env"))' ~/.claude/settings.json >/dev/null 2>&1 && echo "✅ security hook פעיל" || echo "❌ security hook חסר" && \
+jq -e '.hooks.PreToolUse[] | select(any(.hooks[]?; (.command // "") | contains("grep|egrep")))' ~/.claude/settings.json >/dev/null 2>&1 && echo "✅ security hook פעיל" || echo "❌ security hook חסר או בגרסה ישנה" && \
 grep -q "כללי אבטחת מידע" ~/.claude/CLAUDE.md && echo "✅ כללי CLAUDE.md קיימים" || echo "❌ כללי CLAUDE.md חסרים"
 ```
 
